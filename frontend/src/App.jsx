@@ -59,6 +59,7 @@ import UserCreation from './pages/auth/UserCreation';
 import SSOCallbackRoute from './components/auth/SSOCallbackRoute';
 import ForceChangePassword from './pages/auth/ForceChangePassword';
 import Dashboard from './pages/Dashboard';
+import GrowthPage from './growth/GrowthPage';
 import ExportPage from './pages/ExportPage';
 import PatientInfo from './pages/medical/Patient-Info';
 import Medication from './pages/medical/Medication';
@@ -462,6 +463,14 @@ function App() {
                             element={
                               <ProtectedRoute>
                                 <Dashboard />
+                              </ProtectedRoute>
+                            }
+                          />
+                          <Route
+                            path="/growth"
+                            element={
+                              <ProtectedRoute>
+                                <GrowthPage />
                               </ProtectedRoute>
                             }
                           />

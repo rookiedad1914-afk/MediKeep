@@ -25,6 +25,7 @@ import {
   IconFlask,
   IconPill,
   IconHeartbeat,
+  IconRuler2,
   IconVaccine,
   IconClipboardList,
   IconAlertTriangle,
@@ -59,6 +60,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { isUserAdmin } from '../utils/authUtils';
 import { useViewport } from '../hooks/useViewport';
 import { useCurrentPatient, useCacheManager } from '../hooks/useGlobalData';
+import useGrowthEligible from '../growth/useGrowthEligible';
 import { useDateFormat } from '../hooks/useDateFormat';
 import {
   getActivityNavigationUrl,
@@ -83,6 +85,7 @@ const Dashboard = () => {
     useCurrentPatient();
   const { refreshPatient, invalidateAll, setCurrentPatient } =
     useCacheManager();
+  const growthEligible = useGrowthEligible(currentPatient?.id);
 
   const [recentActivity, setRecentActivity] = useState([]);
   const [activityLoading, setActivityLoading] = useState(true);
@@ -324,6 +327,16 @@ const Dashboard = () => {
       color: 'red',
       link: '/vitals',
     },
+    ...(growthEligible
+      ? [
+          {
+            title: t('shared:categories.growth', 'Growth'),
+            icon: IconRuler2,
+            color: 'teal',
+            link: '/growth',
+          },
+        ]
+      : []),
     {
       title: t('shared:categories.symptoms', 'Symptoms'),
       icon: IconStethoscope,

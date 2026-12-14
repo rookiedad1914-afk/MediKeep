@@ -19,6 +19,7 @@ export const inToCm = inches => inches * CM_PER_IN;
 export const cmToIn = cm => cm / CM_PER_IN;
 
 export function formatPercentile(p) {
+  if (p === null || p === undefined || !Number.isFinite(p)) return '—';
   if (p < 1) return '<1st';
   if (p > 99) return '>99th';
   const n = Math.round(p);

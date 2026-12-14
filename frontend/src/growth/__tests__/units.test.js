@@ -47,4 +47,11 @@ describe('growth units', () => {
   ])('formatPercentile(%s) = %s', (p, expected) => {
     expect(formatPercentile(p)).toBe(expected);
   });
+
+  test.each([[null], [undefined], [NaN], [Infinity]])(
+    'formatPercentile(%s) = em dash',
+    p => {
+      expect(formatPercentile(p)).toBe('—');
+    }
+  );
 });
