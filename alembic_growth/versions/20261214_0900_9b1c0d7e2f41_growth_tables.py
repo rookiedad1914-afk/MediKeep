@@ -1,11 +1,11 @@
-"""growth module tables (separate 'growth' branch)
+"""growth module tables (own Alembic environment: alembic_growth)
 
 Creates growth_profile (chart sex per patient) and growth_measurement (head
-circumference). Own branch label so upstream migrations stay untouched; applied
-with `alembic upgrade heads`.
+circumference). Tracked in alembic_version_growth; run after upstream's
+migrations with `alembic -c alembic_growth/alembic.ini upgrade head`.
 
 Revision ID: 9b1c0d7e2f41
-Revises: e3a7c5b21d84
+Revises: (none)
 Create Date: 2026-12-14 09:00:00.000000
 
 """
@@ -14,8 +14,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "9b1c0d7e2f41"
-down_revision = "e3a7c5b21d84"
-branch_labels = ("growth",)
+down_revision = None
 depends_on = None
 
 

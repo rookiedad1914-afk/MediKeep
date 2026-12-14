@@ -102,6 +102,7 @@ COPY shared/ ./shared/
 
 # Copy Alembic migrations and configuration
 COPY alembic/ ./alembic/
+COPY alembic_growth/ ./alembic_growth/
 
 # Copy and setup logrotate configuration
 COPY config/logrotate.conf /etc/logrotate.d/medikeep
