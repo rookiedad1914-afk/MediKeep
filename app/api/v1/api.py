@@ -2,6 +2,7 @@ from fastapi import APIRouter
 
 from app.api.v1 import admin
 from app.api.v1.admin import mcp as admin_mcp
+from app.growth import router as growth_router
 from app.api.v1.endpoints import (
     allergy,
     auth,
@@ -150,6 +151,7 @@ api_router.include_router(
 )
 api_router.include_router(allergy.router, prefix="/allergies", tags=["allergies"])
 api_router.include_router(vitals.router, prefix="/vitals", tags=["vitals"])
+api_router.include_router(growth_router.router, prefix="/growth", tags=["growth"])
 api_router.include_router(symptom.router, prefix="/symptoms", tags=["symptoms"])
 api_router.include_router(
     injury_type.router, prefix="/injury-types", tags=["injury-types"]
