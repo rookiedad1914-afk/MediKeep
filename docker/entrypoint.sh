@@ -165,7 +165,7 @@ else
 
     # Run Alembic migrations
     echo "Running database migrations..."
-    cd /app && python -m alembic -c alembic/alembic.ini upgrade head
+    cd /app && python -m alembic -c alembic/alembic.ini upgrade heads
 
     echo "Migrations completed successfully."
 fi
