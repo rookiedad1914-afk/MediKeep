@@ -1,6 +1,6 @@
 """Growth business logic: history assembly, scoring, writes, curves."""
 
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from math import ceil, floor, isfinite
 from statistics import NormalDist
 from typing import Optional
@@ -8,12 +8,13 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from app.api.deps import BusinessLogicException, NotFoundException
+from app.core.utils.datetime_utils import get_facility_timezone, get_facility_today
 from app.crud.vitals import vitals as vitals_crud
 from app.growth.engine import score, value_at_z
 from app.growth.models import GrowthMeasurement, GrowthProfile
 from app.growth.schemas import MeasurementIn, MeasurementPatch
 from app.growth.sex import resolve_sex
-from app.growth.tables import _load, lms_at
+from app.growth.tables import chart_range, lms_at
 from app.models.clinical import Vitals
 from app.models.patient import Patient
 from app.schemas.vitals import VitalsCreate
@@ -23,6 +24,25 @@ KG_PER_LB = 0.45359237
 CM_PER_IN = 2.54
 ELIGIBLE_BELOW_DAYS = 7305
 _TOL = 0.01
+GROWTH_SOURCE = "growth"  # import_source tag on vitals rows this module inserts
+_WHO_MAX_DAYS = 730
+
+
+def _local_date(utc_naive: datetime) -> date:
+    """Facility-local calendar date of a naive-UTC vitals timestamp."""
+    return (
+        utc_naive.replace(tzinfo=timezone.utc)
+        .astimezone(get_facility_timezone())
+        .date()
+    )
+
+
+def _local_to_utc_naive(local_naive: datetime) -> datetime:
+    return (
+        local_naive.replace(tzinfo=get_facility_timezone())
+        .astimezone(timezone.utc)
+        .replace(tzinfo=None)
+    )
 
 WHO_PERCENTILES = [3, 15, 50, 85, 97]
 CDC_PERCENTILES = [3, 5, 10, 25, 50, 75, 90, 95, 97]
@@ -45,7 +65,7 @@ def age_days(patient: Patient, on: date) -> int:
 
 
 def is_eligible(patient: Patient) -> bool:
-    return age_days(patient, date.today()) < ELIGIBLE_BELOW_DAYS
+    return age_days(patient, get_facility_today()) < ELIGIBLE_BELOW_DAYS
 
 
 def require_eligible(patient: Patient) -> None:
@@ -78,7 +98,7 @@ def _score_dict(s):
 
 def build_summary(db: Session, patient: Patient) -> dict:
     sex = resolve_sex(patient.gender, _profile_sex(db, patient.id))
-    today_age = age_days(patient, date.today())
+    today_age = age_days(patient, get_facility_today())
 
     # date -> measure -> (sort key, value, id)
     days: dict[date, dict] = {}
@@ -95,13 +115,24 @@ def build_summary(db: Session, patient: Patient) -> dict:
         .all()
     )
     for v in rows:
-        s = slot(v.recorded_date.date())
-        s["vitals_ids"].append(v.id)
+        own_height = v.height is not None and v.import_source == GROWTH_SOURCE
+        if v.weight is None and not own_height:
+            continue
+        s = slot(_local_date(v.recorded_date))
         key = (v.recorded_date, v.id)
-        if v.weight is not None and (s["w"] is None or key > s["w"][0]):
-            s["w"] = (key, v.weight * KG_PER_LB)
-        if v.height is not None and (s["h"] is None or key > s["h"][0]):
-            s["h"] = (key, v.height * CM_PER_IN)
+        counted = False
+        if v.weight is not None:
+            counted = True
+            if s["w"] is None or key > s["w"][0]:
+                s["w"] = (key, v.weight * KG_PER_LB)
+        # Upstream's form copies the profile height into every reading, so only
+        # heights this module wrote are trusted.
+        if v.height is not None and v.import_source == GROWTH_SOURCE:
+            counted = True
+            if s["h"] is None or key > s["h"][0]:
+                s["h"] = (key, v.height * CM_PER_IN)
+        if counted:
+            s["vitals_ids"].append(v.id)
     for m in db.query(GrowthMeasurement).filter_by(patient_id=patient.id).all():
         s = slot(m.measured_on)
         key = (m.created_at or datetime.min, m.id)
@@ -151,6 +182,8 @@ def build_summary(db: Session, patient: Patient) -> dict:
                 latest[measure] = _point(measure, row[field], row, measure)
                 break
     for measure, field in (("wfl", "weight_kg"), ("bmi", "bmi")):
+        if (measure == "wfl") != (today_age <= _WHO_MAX_DAYS):
+            continue
         for row in reversed(history):
             if row["weight_kg"] is not None and row["height_cm"] is not None:
                 latest[measure] = _point(measure, row[field], row, measure)
@@ -185,19 +218,25 @@ def add_measurement(db: Session, patient: Patient, body: MeasurementIn) -> dict:
     if body.weight_kg is not None or body.height_cm is not None:
         w_lb = body.weight_kg * LB_PER_KG if body.weight_kg is not None else None
         h_in = body.height_cm / CM_PER_IN if body.height_cm is not None else None
-        start = datetime.combine(body.measured_on, time.min)
+        start = _local_to_utc_naive(datetime.combine(body.measured_on, time.min))
+        end = _local_to_utc_naive(
+            datetime.combine(body.measured_on + timedelta(days=1), time.min)
+        )
         same_day = (
             db.query(Vitals)
             .filter(
                 Vitals.patient_id == patient.id,
                 Vitals.recorded_date >= start,
-                Vitals.recorded_date < start + timedelta(days=1),
+                Vitals.recorded_date < end,
             )
             .all()
         )
         dup = any(
             (w_lb is None or _close(v.weight, w_lb))
-            and (h_in is None or _close(v.height, h_in))
+            and (
+                h_in is None
+                or (v.import_source == GROWTH_SOURCE and _close(v.height, h_in))
+            )
             for v in same_day
         )
         if dup:
@@ -207,7 +246,10 @@ def add_measurement(db: Session, patient: Patient, body: MeasurementIn) -> dict:
                 db,
                 obj_in=VitalsCreate(
                     patient_id=patient.id,
-                    recorded_date=datetime.combine(body.measured_on, time(12, 0)),
+                    recorded_date=_local_to_utc_naive(
+                        datetime.combine(body.measured_on, time(12, 0))
+                    ),
+                    import_source=GROWTH_SOURCE,
                     weight=w_lb,
                     height=h_in,
                 ),
@@ -259,13 +301,14 @@ def delete_measurement(db: Session, patient_id: int, mid: int) -> None:
 def curves(chart: str, sex: str) -> dict:
     unit = _X_UNIT[chart]
     pcts = WHO_PERCENTILES if chart.startswith("who_") else CDC_PERCENTILES
-    xs, _ = _load(chart, sex)
-    if not xs:
+    rng = chart_range(chart, sex)
+    if rng is None:
         return {"chart": chart, "x_unit": unit, "percentiles": pcts, "points": []}
+    lo, hi = int(ceil(rng[0])), int(floor(rng[1]))
     if unit == "days":
-        grid = [float(x) for x in range(int(ceil(xs[0])), int(floor(xs[-1])) + 1, 7)]
+        grid = [float(x) for x in range(lo, hi + 1, 7)]
     else:  # months (CDC) and cm (wfl) both step 1
-        grid = [float(x) for x in range(int(ceil(xs[0])), int(floor(xs[-1])) + 1)]
+        grid = [float(x) for x in range(lo, hi + 1)]
     nd = NormalDist()
     zs = [nd.inv_cdf(p / 100) for p in pcts]
     points = []

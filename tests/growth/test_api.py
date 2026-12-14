@@ -128,8 +128,65 @@ def test_vitals_from_upstream_appear(authenticated_client, db_session, test_pati
     row = s["history"][0]
     assert vid in row["vitals_ids"]
     assert row["weight_kg"] == pytest.approx(25.0 * 0.45359237)
-    assert row["height_cm"] == pytest.approx(33.0 * 2.54)
+    assert row["height_cm"] is None  # upstream heights are profile copies
     assert s["latest"]["weight"]["unit"] == "kg"
+    assert "height" not in s["latest"] or s["latest"]["height"] is None
+
+
+def test_upstream_profile_height_ignored(authenticated_client, db_session, test_patient):
+    _set_birth(db_session, test_patient, date.today() - timedelta(days=500), gender="M")
+    day = date.today().isoformat()
+    # Upstream row: weight plus a stale profile height.
+    authenticated_client.post("/api/v1/vitals/", json={
+        "patient_id": test_patient.id, "recorded_date": f"{day}T08:00:00",
+        "weight": 25.0, "height": 40.0})
+    s = _summary(authenticated_client, test_patient.id)
+    assert s["history"][0]["height_cm"] is None
+    assert s["history"][0]["scores"]["height"] is None
+    assert s["history"][0]["scores"]["wfl"] is None
+    # A height-only upstream row creates no history row at all.
+    authenticated_client.post("/api/v1/vitals/", json={
+        "patient_id": test_patient.id, "recorded_date": "2020-01-01T08:00:00",
+        "height": 30.0})
+    assert len(_summary(authenticated_client, test_patient.id)["history"]) == 1
+    # Growth's own height is used and tagged.
+    g = _post(authenticated_client, test_patient.id, measured_on=day,
+              weight_kg=12, height_cm=85).json()
+    assert g["vitals_duplicate"] is False
+    assert db_session.query(Vitals).filter_by(id=g["vitals_id"]).one().import_source == "growth"
+    row = _summary(authenticated_client, test_patient.id)["history"][0]
+    assert row["height_cm"] == pytest.approx(85, abs=0.01)
+    assert row["scores"]["wfl"] is not None
+    # Same weight+height again is a duplicate (own height compared).
+    assert _post(authenticated_client, test_patient.id, measured_on=day,
+                 weight_kg=12, height_cm=85).json()["vitals_duplicate"] is True
+
+
+def test_facility_timezone_day_boundary(
+    authenticated_client, db_session, test_patient, monkeypatch
+):
+    from zoneinfo import ZoneInfo
+    import app.core.utils.datetime_utils as du
+
+    monkeypatch.setattr(du, "FACILITY_TIMEZONE", ZoneInfo("America/New_York"))
+    _set_birth(db_session, test_patient, date(2025, 6, 1), gender="F")
+    # 23:30Z on 03-10 is 19:30 EDT on 03-10 (DST began 03-08).
+    r = authenticated_client.post("/api/v1/vitals/", json={
+        "patient_id": test_patient.id, "recorded_date": "2026-03-10T23:30:00Z",
+        "weight": 20.0})
+    assert r.status_code == 200, r.text
+    # 01:00Z on 03-11 is 21:00 EDT on 03-10 too.
+    s = _summary(authenticated_client, test_patient.id)
+    assert [h["measured_on"] for h in s["history"]] == ["2026-03-10"]
+    assert s["history"][0]["age_days"] == (date(2026, 3, 10) - date(2025, 6, 1)).days
+    dup = _post(authenticated_client, test_patient.id, measured_on="2026-03-10",
+                weight_kg=20.0 * 0.45359237).json()
+    assert dup["vitals_duplicate"] is True
+    # New insert is stored at local noon (16:00Z) of the measured day.
+    new = _post(authenticated_client, test_patient.id, measured_on="2026-03-10",
+                weight_kg=9).json()
+    row = db_session.query(Vitals).filter_by(id=new["vitals_id"]).one()
+    assert row.recorded_date == datetime(2026, 3, 10, 16, 0)
 
 
 def test_history_uses_age_at_measurement(authenticated_client, db_session, test_patient):
@@ -201,3 +258,39 @@ def test_curves_shape(authenticated_client):
     r = authenticated_client.get(f"{BASE}/curves/who_wfl?sex=M")
     assert r.json()["x_unit"] == "cm"
     assert authenticated_client.get(f"{BASE}/curves/bogus?sex=M").status_code == 422
+
+
+def test_cannot_touch_other_patients_measurement(
+    authenticated_client, db_session, test_user, test_patient
+):
+    from app.crud.patient import patient as patient_crud
+    from app.schemas.patient import PatientCreate
+
+    _set_birth(db_session, test_patient, date.today() - timedelta(days=200))
+    other = create_random_user(db_session)
+    p2 = patient_crud.create_for_user(
+        db_session, user_id=other["user"].id,
+        patient_data=PatientCreate(first_name="Two", last_name="Kid",
+                                   birth_date=date.today() - timedelta(days=100),
+                                   gender="F", address="123 Other Street"))
+    row = GrowthMeasurement(patient_id=p2.id, measured_on=date.today(),
+                            head_circumference_cm=40)
+    db_session.add(row)
+    db_session.commit()
+    foreign = row.id
+    url = f"{BASE}/patient/{test_patient.id}/measurements/{foreign}"
+    assert authenticated_client.patch(url, json={"head_cm": 99}).status_code == 404
+    assert authenticated_client.delete(url).status_code == 404
+    db_session.expire_all()
+    assert db_session.query(GrowthMeasurement).filter_by(id=foreign).one().head_circumference_cm == 40
+
+
+def test_latest_wfl_and_bmi_by_age(authenticated_client, db_session, test_patient):
+    today = date.today().isoformat()
+    _set_birth(db_session, test_patient, date.today() - timedelta(days=400), gender="M")
+    _post(authenticated_client, test_patient.id, measured_on=today, weight_kg=10, height_cm=75)
+    lat = _summary(authenticated_client, test_patient.id)["latest"]
+    assert lat["wfl"]["score"] is not None and lat.get("bmi") is None
+    _set_birth(db_session, test_patient, date.today() - timedelta(days=1500))
+    lat = _summary(authenticated_client, test_patient.id)["latest"]
+    assert lat.get("wfl") is None

@@ -52,3 +52,9 @@ def lms_at(chart: ChartId, sex: Sex, x: float) -> LMS | None:
     t = (x - x0) / (x1 - x0)
     a, b = vals[i - 1], vals[i]
     return LMS(a.l + (b.l - a.l) * t, a.m + (b.m - a.m) * t, a.s + (b.s - a.s) * t)
+
+
+def chart_range(chart: ChartId, sex: Sex) -> tuple[float, float] | None:
+    """(min x, max x) covered by a chart table, or ``None`` if it is empty."""
+    xs, _ = _load(chart, sex)
+    return (xs[0], xs[-1]) if xs else None
