@@ -27,7 +27,15 @@ import { useCurrentPatient } from '../hooks/useGlobalData';
 import GrowthChart, { DAYS_PER_MONTH } from './GrowthChart';
 import MeasurementForm from './MeasurementForm';
 import SexPrompt from './SexPrompt';
-import { deleteHead, getSummary, setSex, updateHead } from './growthApi';
+import {
+  deleteHead,
+  deleteHeight,
+  errorMessage,
+  getSummary,
+  setSex,
+  updateHead,
+  updateHeight,
+} from './growthApi';
 import { cmToIn, formatPercentile, inToCm, kgToLbOz } from './units';
 import useGrowthUnits from './useGrowthUnits';
 
@@ -135,11 +143,35 @@ function SummaryTable({ summary, imperial, young }) {
   );
 }
 
-function ScoreCell({ measure, value, score, imperial }) {
+// Growth-owned readings (head, height) can be edited or deleted here.
+const EDITABLE = {
+  head: { idKey: 'head_measurement_id', valueKey: 'head_cm', label: 'head circumference' },
+  height: { idKey: 'height_measurement_id', valueKey: 'height_cm', label: 'height' },
+};
+
+function RowActions({ kind, row, onEdit, onDelete }) {
+  const { label, idKey } = EDITABLE[kind];
+  if (row[idKey] == null) return null;
+  return (
+    <Group gap={0} wrap="nowrap">
+      <ActionIcon size="sm" variant="subtle" aria-label={`Edit ${label} measurement`} onClick={() => onEdit(kind, row)}>
+        <IconPencil size={14} />
+      </ActionIcon>
+      <ActionIcon size="sm" variant="subtle" color="red" aria-label={`Delete ${label} measurement`} onClick={() => onDelete(kind, row)}>
+        <IconTrash size={14} />
+      </ActionIcon>
+    </Group>
+  );
+}
+
+function ScoreCell({ measure, value, score, imperial, actions }) {
   if (value == null) return DASH;
   return (
     <Stack gap={2}>
-      <Text size="sm">{formatValue(measure, value, imperial)}</Text>
+      <Group gap={4} wrap="nowrap">
+        <Text size="sm">{formatValue(measure, value, imperial)}</Text>
+        {actions}
+      </Group>
       <Text size="xs" c="dimmed" component="div">
         <ScoreText score={score} />
         {score ? ` · z ${(Math.round(score.z * 100) / 100).toFixed(2)}` : ''}
@@ -166,17 +198,29 @@ function HistoryTable({ rows, imperial, young, onEdit, onDelete }) {
         </Table.Thead>
         <Table.Tbody>
           {sorted.map(r => (
-            <Table.Tr key={`${r.measured_on}-${r.head_measurement_id ?? r.vitals_ids.join('-')}`}>
+            <Table.Tr key={r.measured_on}>
               <Table.Td>{r.measured_on}</Table.Td>
               <Table.Td>{formatAge(r.age_days)}</Table.Td>
               <Table.Td>
                 <ScoreCell measure="weight" value={r.weight_kg} score={r.scores?.weight} imperial={imperial} />
               </Table.Td>
               <Table.Td>
-                <ScoreCell measure="height" value={r.height_cm} score={r.scores?.height} imperial={imperial} />
+                <ScoreCell
+                  measure="height"
+                  value={r.height_cm}
+                  score={r.scores?.height}
+                  imperial={imperial}
+                  actions={<RowActions kind="height" row={r} onEdit={onEdit} onDelete={onDelete} />}
+                />
               </Table.Td>
               <Table.Td>
-                <ScoreCell measure="head" value={r.head_cm} score={r.scores?.head} imperial={imperial} />
+                <ScoreCell
+                  measure="head"
+                  value={r.head_cm}
+                  score={r.scores?.head}
+                  imperial={imperial}
+                  actions={<RowActions kind="head" row={r} onEdit={onEdit} onDelete={onDelete} />}
+                />
               </Table.Td>
               <Table.Td>
                 {young ? (
@@ -186,23 +230,11 @@ function HistoryTable({ rows, imperial, young, onEdit, onDelete }) {
                 )}
               </Table.Td>
               <Table.Td>
-                <Group gap={4} wrap="nowrap">
-                  {r.vitals_ids?.length > 0 && (
-                    <Anchor component={Link} to="/vitals" size="sm">
-                      Vitals
-                    </Anchor>
-                  )}
-                  {r.head_measurement_id != null && (
-                    <>
-                      <ActionIcon variant="subtle" aria-label="Edit head measurement" onClick={() => onEdit(r)}>
-                        <IconPencil size={16} />
-                      </ActionIcon>
-                      <ActionIcon variant="subtle" color="red" aria-label="Delete head measurement" onClick={() => onDelete(r)}>
-                        <IconTrash size={16} />
-                      </ActionIcon>
-                    </>
-                  )}
-                </Group>
+                {r.vitals_ids?.length > 0 && (
+                  <Anchor component={Link} to="/vitals" size="sm">
+                    Vitals
+                  </Anchor>
+                )}
               </Table.Td>
             </Table.Tr>
           ))}
@@ -212,47 +244,54 @@ function HistoryTable({ rows, imperial, young, onEdit, onDelete }) {
   );
 }
 
-function HeadEditModal({ row, imperial, patientId, onClose, onSaved }) {
+function EditModal({ edit, imperial, patientId, onClose, onSaved }) {
   const [value, setValue] = useState('');
   const [date, setDate] = useState('');
   const [saving, setSaving] = useState(false);
+  const kind = edit?.kind;
+  const row = edit?.row;
+  const meta = kind ? EDITABLE[kind] : null;
 
   useEffect(() => {
-    if (row) {
+    if (row && meta) {
+      const cm = row[meta.valueKey];
       setDate(row.measured_on);
-      setValue(row.head_cm == null ? '' : trim(imperial ? cmToIn(row.head_cm) : row.head_cm));
+      setValue(cm == null ? '' : String(Math.round((imperial ? cmToIn(cm) : cm) * 100) / 100));
     }
-  }, [row, imperial]);
+  }, [row, meta, imperial]);
 
-  const n = parseFloat(value);
+  const n = parseFloat(String(value).replace(',', '.'));
   const valid = Number.isFinite(n) && n > 0 && !!date;
 
   const save = async () => {
     setSaving(true);
     try {
-      await updateHead(patientId, row.head_measurement_id, {
-        head_cm: Math.round((imperial ? inToCm(n) : n) * 10) / 10,
-        measured_on: date,
-      });
+      const cm = imperial ? inToCm(n) : n;
+      if (kind === 'head') {
+        await updateHead(patientId, row.head_measurement_id, { head_cm: cm, measured_on: date });
+      } else {
+        await updateHeight(patientId, row.height_measurement_id, { height_cm: cm, measured_on: date });
+      }
       onSaved();
       onClose();
     } catch (err) {
-      const detail = err?.response?.data?.detail;
       notifications.show({
         color: 'red',
-        message: typeof detail === 'string' ? detail : 'Could not update head measurement',
+        message: errorMessage(err, `Could not update the ${meta.label} measurement`),
       });
     } finally {
       setSaving(false);
     }
   };
 
+  const title = kind === 'height' ? 'Edit height' : 'Edit head circumference';
+  const unit = imperial ? 'inches' : 'cm';
   return (
-    <Modal opened={!!row} onClose={onClose} title="Edit head circumference">
+    <Modal opened={!!edit} onClose={onClose} title={title}>
       <Stack>
         <TextInput label="Date" type="date" value={date} onChange={e => setDate(e.currentTarget.value)} />
         <TextInput
-          label={imperial ? 'Head (inches)' : 'Head (cm)'}
+          label={kind === 'height' ? `Height (${unit})` : `Head (${unit})`}
           inputMode="decimal"
           value={value}
           onChange={e => setValue(e.currentTarget.value)}
@@ -272,7 +311,7 @@ export default function GrowthPage() {
   const [summary, setSummary] = useState(null);
   const [error, setError] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
-  const [editRow, setEditRow] = useState(null);
+  const [edit, setEdit] = useState(null);
   const [tab, setTab] = useState('weight');
   const [units, setUnits] = useGrowthUnits();
   const imperial = units === 'imperial';
@@ -301,13 +340,17 @@ export default function GrowthPage() {
     }
   };
 
-  const removeHead = async row => {
-    if (!window.confirm('Delete this head circumference measurement?')) return;
+  const remove = async (kind, row) => {
+    const { label, idKey } = EDITABLE[kind];
+    if (!window.confirm(`Delete this ${label} measurement?`)) return;
     try {
-      await deleteHead(patientId, row.head_measurement_id);
+      await (kind === 'head' ? deleteHead : deleteHeight)(patientId, row[idKey]);
       await load();
-    } catch {
-      notifications.show({ color: 'red', message: 'Could not delete the measurement' });
+    } catch (err) {
+      notifications.show({
+        color: 'red',
+        message: errorMessage(err, 'Could not delete the measurement'),
+      });
     }
   };
 
@@ -412,10 +455,14 @@ export default function GrowthPage() {
                 rows={summary.history}
                 imperial={imperial}
                 young={young}
-                onEdit={setEditRow}
-                onDelete={removeHead}
+                onEdit={(kind, row) => setEdit({ kind, row })}
+                onDelete={remove}
               />
             )}
+            <Text size="xs" c="dimmed">
+              Growth charts use the heights entered in this Growth tab. To correct a
+              height, edit it here: changes made in Vitals do not reach the charts.
+            </Text>
           </>
         )}
       </Stack>
@@ -427,11 +474,11 @@ export default function GrowthPage() {
         patientId={patientId}
         birthDate={patient.birth_date}
       />
-      <HeadEditModal
-        row={editRow}
+      <EditModal
+        edit={edit}
         imperial={imperial}
         patientId={patientId}
-        onClose={() => setEditRow(null)}
+        onClose={() => setEdit(null)}
         onSaved={load}
       />
     </Container>

@@ -141,4 +141,88 @@ describe('GrowthPage', () => {
       await screen.findByText(/only available for patients under 20/i)
     ).toBeInTheDocument();
   });
+
+  const historyRow = {
+    measured_on: '2026-12-01',
+    age_days: 334,
+    weight_kg: 9,
+    height_cm: 76,
+    head_cm: 45,
+    bmi: null,
+    scores: { weight: null, height: null, head: null, wfl: null, bmi: null },
+    vitals_ids: [11],
+    head_measurement_id: 5,
+    height_measurement_id: 8,
+  };
+
+  test('height can be edited from history', async () => {
+    useSummary(summary({ history: [historyRow] }));
+    let body;
+    server.use(
+      rest.patch('*/growth/patient/7/heights/8', async (req, res, ctx) => {
+        body = await req.json();
+        return res(ctx.json({ id: 8 }));
+      })
+    );
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit height measurement' }));
+    const input = await screen.findByLabelText('Height (inches)');
+    expect(parseFloat(input.value)).toBeCloseTo(29.92, 2);
+    await userEvent.clear(input);
+    await userEvent.type(input, '30');
+    await userEvent.click(screen.getByRole('button', { name: /^save$/i }));
+    await waitFor(() => expect(body).toBeDefined());
+    expect(body.height_cm).toBeCloseTo(76.2, 6);
+    expect(body.measured_on).toBe('2026-12-01');
+  });
+
+  test('height can be deleted from history', async () => {
+    useSummary(summary({ history: [historyRow] }));
+    let hit = false;
+    server.use(
+      rest.delete('*/growth/patient/7/heights/8', (req, res, ctx) => {
+        hit = true;
+        return res(ctx.status(204));
+      })
+    );
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete height measurement' }));
+    await waitFor(() => expect(hit).toBe(true));
+    expect(confirm).toHaveBeenCalledWith('Delete this height measurement?');
+    confirm.mockRestore();
+  });
+
+  test('head edit buttons are separate from height', async () => {
+    useSummary(summary({ history: [{ ...historyRow, height_measurement_id: null, height_cm: null }] }));
+    renderPage();
+    expect(await screen.findByRole('button', { name: 'Edit head circumference measurement' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Edit height measurement' })).not.toBeInTheDocument();
+  });
+
+  test('help text says heights are corrected in the Growth tab', async () => {
+    useSummary(summary({ history: [historyRow] }));
+    renderPage();
+    expect(await screen.findByText(/To correct a height, edit it here/i)).toBeInTheDocument();
+  });
+
+  test('2.6th percentile with a low flag never reads 3rd', async () => {
+    useSummary(
+      summary({
+        latest: {
+          ...emptyLatest,
+          weight: {
+            value: 6.1,
+            unit: 'kg',
+            measured_on: '2026-12-01',
+            score: { chart: 'who_wfa', z: -1.94, percentile: 2.6, flag: 'low' },
+          },
+        },
+      })
+    );
+    renderPage();
+    expect(await screen.findByText('below 3rd percentile')).toBeInTheDocument();
+    expect(screen.getByText('2nd')).toBeInTheDocument();
+    expect(screen.queryByText('3rd')).not.toBeInTheDocument();
+  });
 });

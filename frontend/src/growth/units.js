@@ -18,11 +18,19 @@ export function kgToLbOz(kg) {
 export const inToCm = inches => inches * CM_PER_IN;
 export const cmToIn = cm => cm / CM_PER_IN;
 
+// Flags are strict (< 3 low, > 97 high), so round toward the flag side there:
+// 2.6 must read 2nd (not 3rd) beside "below 3rd percentile", 97.4 must read 98th.
+export function percentileOrdinal(p) {
+  if (p < 3) return Math.floor(p);
+  if (p > 97) return Math.ceil(p);
+  return Math.round(p);
+}
+
 export function formatPercentile(p) {
   if (p === null || p === undefined || !Number.isFinite(p)) return '—';
   if (p < 1) return '<1st';
   if (p > 99) return '>99th';
-  const n = Math.round(p);
+  const n = percentileOrdinal(p);
   const mod100 = n % 100;
   let suffix = 'th';
   if (mod100 < 11 || mod100 > 13) {

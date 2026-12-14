@@ -16,7 +16,9 @@ export default function useGrowthUnits() {
   const [units, setUnitsState] = useState(read);
 
   useEffect(() => {
-    const sync = () => setUnitsState(read());
+    // The event carries the choice, so it holds even when storage is unavailable.
+    const sync = e =>
+      setUnitsState(e?.detail === 'metric' || e?.detail === 'imperial' ? e.detail : read());
     window.addEventListener(EVENT, sync);
     return () => window.removeEventListener(EVENT, sync);
   }, []);
@@ -28,7 +30,7 @@ export default function useGrowthUnits() {
       // storage unavailable: keep the choice for this session only
     }
     setUnitsState(next);
-    window.dispatchEvent(new Event(EVENT));
+    window.dispatchEvent(new CustomEvent(EVENT, { detail: next }));
   }, []);
 
   return [units, setUnits];

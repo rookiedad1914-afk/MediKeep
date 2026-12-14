@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Button,
   Fieldset,
@@ -11,8 +11,8 @@ import {
   TextInput,
 } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
-import { addMeasurement } from './growthApi';
-import { inToCm, lbOzToKg } from './units';
+import { addMeasurement, errorMessage } from './growthApi';
+import { cmToIn, inToCm, kgToLbOz, lbOzToKg } from './units';
 import useGrowthUnits from './useGrowthUnits';
 
 const WHO_MAX_DAYS = 730; // matches the backend: WHO charts through 730 days
@@ -30,6 +30,14 @@ const ageDaysOn = (birthDate, on) => {
   const d = Date.parse(`${on}T00:00:00Z`);
   if (Number.isNaN(b) || Number.isNaN(d)) return null;
   return Math.round((d - b) / 86400000);
+};
+
+// Display a converted value without float noise (76 cm -> '29.92').
+const show = n => String(Math.round(n * 100) / 100);
+const convertLength = (s, toImperial) => {
+  const n = toNumber(s);
+  if (n === null) return s;
+  return show(toImperial ? cmToIn(n) : inToCm(n));
 };
 
 const decimal = { inputMode: 'decimal', autoComplete: 'off' };
@@ -52,6 +60,27 @@ export default function MeasurementForm({
 
   const imperial = units === 'imperial';
 
+  // Convert what is already typed when the unit system changes (from this
+  // toggle or the page's), so 76 cm never gets submitted as 76 in.
+  const shownUnits = useRef(units);
+  useEffect(() => {
+    if (shownUnits.current === units) return;
+    shownUnits.current = units;
+    const toImperial = units === 'imperial';
+    setHeight(h => convertLength(h, toImperial));
+    setHead(h => convertLength(h, toImperial));
+    if (toImperial) {
+      const k = toNumber(kg);
+      if (k !== null) {
+        const { lb: l, oz: o } = kgToLbOz(k);
+        setLb(String(l));
+        setOz(show(o));
+      }
+    } else if (toNumber(lb) !== null || toNumber(oz) !== null) {
+      setKg(show(lbOzToKg(toNumber(lb) ?? 0, toNumber(oz) ?? 0)));
+    }
+  }, [units]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const payload = useMemo(() => {
     const out = {};
     const w = imperial
@@ -62,8 +91,9 @@ export default function MeasurementForm({
     const h = toNumber(height);
     const hd = toNumber(head);
     if (w !== null && w > 0) out.weight_kg = Math.round(w * 1000) / 1000;
-    if (h !== null) out.height_cm = Math.round((imperial ? inToCm(h) : h) * 10) / 10;
-    if (hd !== null) out.head_cm = Math.round((imperial ? inToCm(hd) : hd) * 10) / 10;
+    // Unrounded: the backend stores the value as entered (converted to cm).
+    if (h !== null) out.height_cm = imperial ? inToCm(h) : h;
+    if (hd !== null) out.head_cm = imperial ? inToCm(hd) : hd;
     return out;
   }, [imperial, lb, oz, kg, height, head]);
 
@@ -101,11 +131,9 @@ export default function MeasurementForm({
       onSaved?.(result);
       onClose?.();
     } catch (err) {
-      const detail = err?.response?.data?.detail;
       notifications.show({
         color: 'red',
-        message:
-          typeof detail === 'string' ? detail : 'Could not save the measurement',
+        message: errorMessage(err, 'Could not save the measurement'),
       });
     } finally {
       setSaving(false);
@@ -175,7 +203,9 @@ export default function MeasurementForm({
 
           <Text size="xs" c="dimmed">
             Enter any combination. Weight and height are also saved to Vitals.
-            Growth charts use only the heights entered here.
+            Growth charts use only the heights entered here: correct a height in
+            the Growth tab (edits in Vitals do not change the charts). One head
+            and one height per day; edit the existing one to change it.
           </Text>
 
           <Group justify="flex-end">

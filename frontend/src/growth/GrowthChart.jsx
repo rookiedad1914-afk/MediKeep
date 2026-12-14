@@ -19,6 +19,11 @@ const WHO_MAX_DAYS = 730;
 const HEAD_MAX_DAYS = 1856;
 const LB_PER_KG = 2.2046226218;
 const CDC_START_MONTHS = 24;
+const HEAD_MAX_MONTHS = 60;
+const MIN_OLDER_SPAN_MONTHS = 36;
+const LOOKAHEAD_MONTHS = 12;
+const WFL_MIN_CM = 45;
+const WFL_MAX_CM = 110;
 
 // Which chart(s) to draw per tab, WHO first. Over 24 months, Weight and Height
 // draw the WHO segment and the CDC segment on one months axis.
@@ -66,11 +71,52 @@ function childPoints(measure, history) {
   return pts;
 }
 
-export function buildChartData({ measure, curves, history, imperial }) {
+/**
+ * X-axis window in base units (months, or cm for weight-for-length), clamped to
+ * the table extent [tableMin, tableMax]. Without it the axis spans the whole
+ * table (0-20 years), squashing a toddler's points into the left edge.
+ */
+export function xDomain({ measure, ageDays, history = [], extent }) {
+  const [tMin, tMax] = extent;
+  const clamp = ([lo, hi]) => [Math.max(tMin, lo), Math.min(tMax, hi)];
+  if (measure === 'wfl') {
+    const lens = history
+      .map(r => r.height_cm)
+      .filter(v => v != null && Number.isFinite(v));
+    if (!lens.length) return clamp([WFL_MIN_CM, WFL_MAX_CM]);
+    return clamp([
+      Math.min(WFL_MIN_CM, Math.min(...lens) - 5),
+      Math.max(WFL_MAX_CM, Math.max(...lens) + 5),
+    ]);
+  }
+  const ageMonths = (ageDays ?? 0) / DAYS_PER_MONTH;
+  let hi =
+    ageDays != null && ageDays <= WHO_MAX_DAYS
+      ? CDC_START_MONTHS
+      : Math.max(MIN_OLDER_SPAN_MONTHS, ageMonths + LOOKAHEAD_MONTHS);
+  if (measure === 'head') hi = Math.min(hi, HEAD_MAX_MONTHS);
+  return clamp([0, hi]);
+}
+
+export function buildChartData({ measure, curves, history, imperial, ageDays }) {
   const conv = yConverter(measure, imperial);
   const xConv = measure === 'wfl' && imperial ? cmToIn : v => v;
   const rows = new Map();
   const keys = new Set();
+  let tMin = Infinity;
+  let tMax = -Infinity;
+  for (const c of curves) {
+    for (const p of c.points) {
+      const x = toX(p.x, c.x_unit);
+      tMin = Math.min(tMin, x);
+      tMax = Math.max(tMax, x);
+    }
+  }
+  const base =
+    ageDays === undefined || !Number.isFinite(tMin)
+      ? null
+      : xDomain({ measure, ageDays, history, extent: [tMin, tMax] });
+  const inBase = x => !base || (x >= base[0] - 1e-9 && x <= base[1] + 1e-9);
 
   for (const c of curves) {
     const isCdc = c.chart.startsWith('cdc_');
@@ -80,6 +126,7 @@ export function buildChartData({ measure, curves, history, imperial }) {
       // Combined WHO + CDC charts switch source at 24 months.
       if (combined && !isCdc && x > CDC_START_MONTHS) continue;
       if (combined && isCdc && x < CDC_START_MONTHS) continue;
+      if (!inBase(x)) continue;
       const rx = round(xConv(x), 3);
       const row = rows.get(rx) || { x: rx };
       c.percentiles.forEach((pct, i) => {
@@ -97,7 +144,12 @@ export function buildChartData({ measure, curves, history, imperial }) {
     rows.set(rx, row);
   }
   const data = [...rows.values()].sort((a, b) => a.x - b.x);
-  return { data, percentiles: [...keys].sort((a, b) => a - b) };
+  let domain = base ? base.map(v => round(xConv(v), 3)) : null;
+  if (domain && data.length) {
+    // Never hide a measured point: widen to include any outside the window.
+    domain = [Math.min(domain[0], data[0].x), Math.max(domain[1], data[data.length - 1].x)];
+  }
+  return { data, percentiles: [...keys].sort((a, b) => a - b), domain };
 }
 
 export default function GrowthChart({ measure, sex, ageDays, history, units }) {
@@ -118,12 +170,12 @@ export default function GrowthChart({ measure, sex, ageDays, history, units }) {
     };
   }, [chartIds, sex]);
 
-  const { data, percentiles } = useMemo(
+  const { data, percentiles, domain } = useMemo(
     () =>
       curves
-        ? buildChartData({ measure, curves, history, imperial })
-        : { data: [], percentiles: [] },
-    [curves, measure, history, imperial]
+        ? buildChartData({ measure, curves, history, imperial, ageDays })
+        : { data: [], percentiles: [], domain: null },
+    [curves, measure, history, imperial, ageDays]
   );
 
   if (failed) return <Text c="dimmed">Chart curves could not be loaded.</Text>;
@@ -144,7 +196,7 @@ export default function GrowthChart({ measure, sex, ageDays, history, units }) {
     head: imperial ? 'in' : 'cm',
     bmi: 'kg/m²',
   }[measure];
-  const xMax = data.length ? data[data.length - 1].x : CDC_START_MONTHS;
+  const xMax = domain ? domain[1] : data.length ? data[data.length - 1].x : CDC_START_MONTHS;
 
   return (
     <Box>
@@ -155,7 +207,8 @@ export default function GrowthChart({ measure, sex, ageDays, history, units }) {
             <XAxis
               dataKey="x"
               type="number"
-              domain={['dataMin', 'dataMax']}
+              domain={domain ?? ['dataMin', 'dataMax']}
+              allowDataOverflow={false}
               tickFormatter={v => round(v, 1)}
               label={{ value: xLabel, position: 'insideBottom', offset: -8 }}
             />

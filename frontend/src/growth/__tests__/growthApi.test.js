@@ -7,6 +7,9 @@ import {
   addMeasurement,
   updateHead,
   deleteHead,
+  updateHeight,
+  deleteHeight,
+  errorMessage,
   getCurves,
 } from '../growthApi';
 
@@ -79,5 +82,56 @@ describe('growthApi', () => {
     );
     expect(await getCurves('wfa', 'F')).toEqual({ chart: 'wfa' });
     expect(sex).toBe('F');
+  });
+
+  test('updateHeight PATCHes /heights/4', async () => {
+    let body;
+    server.use(
+      rest.patch('*/growth/patient/7/heights/4', async (req, res, ctx) => {
+        body = await req.json();
+        return res(ctx.json({ id: 4 }));
+      })
+    );
+    expect(await updateHeight(7, 4, { height_cm: 80 })).toEqual({ id: 4 });
+    expect(body).toEqual({ height_cm: 80 });
+  });
+
+  test('deleteHeight DELETEs /heights/4', async () => {
+    let hit = false;
+    server.use(
+      rest.delete('*/growth/patient/7/heights/4', (req, res, ctx) => {
+        hit = true;
+        return res(ctx.status(204));
+      })
+    );
+    await deleteHeight(7, 4);
+    expect(hit).toBe(true);
+  });
+
+  test('errorMessage reads apiClient error shape', () => {
+    expect(errorMessage({ data: { detail: 'Nope' }, message: 'x' }, 'fb')).toBe('Nope');
+    expect(errorMessage({ data: { detail: null }, message: 'Conflict msg' }, 'fb')).toBe(
+      'Conflict msg'
+    );
+    expect(errorMessage({ data: { detail: [{ msg: 'bad' }] } }, 'fb')).toBe('fb');
+    expect(errorMessage(undefined, 'fb')).toBe('fb');
+  });
+
+  test('409 from the API surfaces the server message', async () => {
+    server.use(
+      rest.post('*/growth/patient/7/measurements', (req, res, ctx) =>
+        res(
+          ctx.status(409),
+          ctx.json({ status: 'fail', message: 'Already recorded. Edit the existing one.' })
+        )
+      )
+    );
+    let caught;
+    try {
+      await addMeasurement(7, { measured_on: '2026-01-02', head_cm: 40 });
+    } catch (e) {
+      caught = e;
+    }
+    expect(errorMessage(caught, 'fb')).toBe('Already recorded. Edit the existing one.');
   });
 });
