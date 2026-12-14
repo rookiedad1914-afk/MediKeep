@@ -78,3 +78,25 @@ def test_non_finite_returns_none():
     assert score("weight", "M", 100, -3.0) is None
     assert score("wfl", "M", 200, 8.0, length_cm=nan) is None
     assert score("wfl", "M", 200, 8.0, length_cm=-1.0) is None
+
+
+@pytest.mark.parametrize(
+    "pct,flag",
+    [(2.999, "low"), (3.0, None), (50.0, None), (97.0, None), (97.001, "high")],
+)
+def test_flag_boundaries_are_strict(pct, flag):
+    from app.growth.engine import flag_for
+
+    assert flag_for(pct) == flag
+
+
+def test_score_at_p3_and_p97_edges():
+    from statistics import NormalDist
+
+    lms = lms_at("who_wfa", "F", 200)
+    z3, z97 = NormalDist().inv_cdf(0.03), NormalDist().inv_cdf(0.97)
+    eps = 1e-6
+    assert score("weight", "F", 200, value_at_z(lms, z3 - eps)).flag == "low"
+    assert score("weight", "F", 200, value_at_z(lms, z3 + eps)).flag is None
+    assert score("weight", "F", 200, value_at_z(lms, z97 - eps)).flag is None
+    assert score("weight", "F", 200, value_at_z(lms, z97 + eps)).flag == "high"

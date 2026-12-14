@@ -42,6 +42,7 @@ class HistoryRow(BaseModel):
     scores: dict[str, Optional[ScoreOut]]
     vitals_ids: list[int]
     head_measurement_id: Optional[int] = None
+    height_measurement_id: Optional[int] = None
 
 
 class GrowthSummary(BaseModel):
@@ -81,6 +82,7 @@ class MeasurementResult(BaseModel):
     vitals_id: Optional[int] = None
     vitals_duplicate: bool
     head_measurement_id: Optional[int] = None
+    height_measurement_id: Optional[int] = None
 
 
 class MeasurementPatch(BaseModel):
@@ -93,6 +95,19 @@ class MeasurementPatch(BaseModel):
             raise ValueError("Provide head_cm and/or measured_on")
         if self.head_cm is not None and not (10.0 <= self.head_cm <= 100.0):
             raise ValueError("head_cm must be between 10.0 and 100.0")
+        return self
+
+
+class HeightPatch(BaseModel):
+    height_cm: Optional[float] = None
+    measured_on: Optional[date] = None
+
+    @model_validator(mode="after")
+    def _check(self):
+        if self.height_cm is None and self.measured_on is None:
+            raise ValueError("Provide height_cm and/or measured_on")
+        if self.height_cm is not None and not (30.5 <= self.height_cm <= 274.0):
+            raise ValueError("height_cm must be between 30.5 and 274.0")
         return self
 
 

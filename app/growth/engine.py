@@ -56,6 +56,11 @@ class Score:
     flag: Literal["low", "high"] | None
 
 
+def flag_for(pct: float) -> Literal["low", "high"] | None:
+    """Strict bounds: exactly P3 or P97 is not flagged."""
+    return "low" if pct < 3 else "high" if pct > 97 else None
+
+
 def _valid(v: float | None) -> bool:
     return v is not None and isfinite(v) and v > 0
 
@@ -85,5 +90,4 @@ def score(
         return None
     z = z_score(value, lms)
     pct = percentile_from_z(z)
-    flag = "low" if pct < 3 else "high" if pct > 97 else None
-    return Score(chart, z, pct, flag)
+    return Score(chart, z, pct, flag_for(pct))
